@@ -133,6 +133,17 @@ chi phí trung bình => chi phí khấu hao
 xô => bucket
 Hãy thử nó => Chạy thử
 được biết đến như => được gọi là
+priority queue nhỏ nhất queue => min-priority queue
+priority queue lớn nhất queue => max-priority queue
+queue ưu tiên nhỏ nhất => min-priority queue
+queue ưu tiên lớn nhất => max-priority queue
+priority queue nhỏ nhất => min-priority queue
+priority queue lớn nhất => max-priority queue
+priority queue tối thiểu => min-priority queue
+priority queue tối đa => max-priority queue
+queue ưu tiên queue => priority queue
+Queue ưu tiên => Priority queue
+queue ưu tiên => priority queue
 """
 
 SYSTEM_PROMPT = """You are a professional technical translator. Translate programming books from English to natural, fluent Vietnamese for Vietnamese software developers.
@@ -441,11 +452,13 @@ class ChapterTranslator:
             result[block.id] = out
         return result
 
-    def translate_chapter(self, chapter: Chapter, max_attempts: int = 2) -> Dict[str, dict]:
+    def translate_chapter(self, chapter: Chapter, max_attempts: int = 2, redo: bool = False) -> Dict[str, dict]:
+        """redo: translate again every segment except those marked `reviewed` (checked by a reviewer)."""
         data = self.load_translations(chapter)
         # A translation is reused only if its source text is unchanged (safe after re-extraction).
         todo = [b for b in chapter.blocks
-                if b.type in TRANSLATABLE and b.text.strip() and data.get(b.id, {}).get("src") != b.text]
+                if b.type in TRANSLATABLE and b.text.strip()
+                and (data.get(b.id, {}).get("src") != b.text or (redo and not data[b.id].get("reviewed")))]
         if not todo:
             logging.info("Chapter %d already translated.", chapter.index)
             return data

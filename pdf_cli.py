@@ -93,7 +93,7 @@ def do_translate(args, chapters: List[Chapter]) -> None:
         if args.retry_failed:
             tr.retry_failed(ch)
         else:
-            tr.translate_chapter(ch)
+            tr.translate_chapter(ch, redo=args.redo)
     s = tr.stats
     logging.info("Done: %d chunks, %d segments, %d failed, %.0fs", s["chunks"], s["segments"], s["failed"],
                  time.time() - t0)
@@ -209,6 +209,8 @@ def main() -> None:
         p.add_argument("--chunk-chars", type=int, default=2000, help="Số ký tự nguồn tối đa mỗi lần gửi model")
         p.add_argument("--retry-failed", action="store_true", help="Dịch lại các đoạn bị lỗi")
         p.add_argument("--style", action="store_true", help="Thêm hướng dẫn văn phong + ví dụ vào prompt")
+        p.add_argument("--redo", action="store_true",
+                       help="Dịch lại mọi đoạn (trừ đoạn đã review), vd sau khi đổi model/prompt/glossary")
         p.add_argument("--context", type=int, default=2,
                        help="Gửi kèm N đoạn đã dịch ngay trước làm ngữ cảnh (0 = tắt; đo trên bộ chuẩn: 2 tốt nhất)")
 
