@@ -248,8 +248,8 @@ class Reviewer:
                 fixed = re.sub(r"^[-*] +", "", fixed)  # reviewer sometimes adds a list bullet
             if not NUM_PREFIX_RE.match(src):
                 fixed = NUM_PREFIX_RE.sub("", fixed, count=1).lstrip()  # ...or a list number
-            if fixed == cur:
-                return None  # claimed a problem but changed nothing
+            if fixed == cur or restore(fixed, saved) == rec["vi"]:
+                return None  # claimed a problem but changed nothing (maybe only dropped [[term]] marks)
             # A fix much longer than both source and current text is a hallucinated paragraph.
             if len(fixed) > max(len(cur), len(src)) * 1.8 + 30:
                 self.stats["fix rejected"] += 1
