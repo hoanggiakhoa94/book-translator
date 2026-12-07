@@ -25,7 +25,7 @@ from pdf_translator.extractor import Block, Chapter
 from pdf_translator.ollama_client import OllamaClient
 from pdf_translator.translator import (
     INLINE_CODE_RE, NUM_PREFIX_RE, TRANSLATABLE, URL_RE, build_term_regex, capitalize_sentences,
-    load_fix_rules, load_glossary, protect, restore, validate,
+    load_fix_rules, load_glossary, protect, required_terms, restore, term_alternatives, validate,
 )
 
 # Never rewrite inline code, URLs or path-like tokens (swift-algorithm-club, a/b.swift).
@@ -88,7 +88,16 @@ class Polisher:
                           if plural else None)
         # Mapped terms the model left in English ("element" -> "phần tử"). Lower-case only:
         # a capitalized word is usually a type name (`Element`).
-        self.mapped_re = [(re.compile(WORD_L + re.escape(k) + "s?" + WORD_R), k, v)
+        keep_re = build_term_regex(self.keep)
+        # Keep-English terms are masked so "binary search tree" never becomes "binary search cây".
+        self.keep_split = re.compile("(" + keep_re.pattern + ")", re.IGNORECASE) if keep_re else None
+        # Multi-word terms also match with a capital first letter ("Merge sort" at a sentence start;
+        # otherwise only "sort" would be replaced: "Merge sắp xếp"). Single capitalized words are
+        # usually type names (`Tree`), so those stay case-sensitive.
+        def term_rx(k):
+            head = f"[{k[0].upper()}{k[0]}]" if " " in k else re.escape(k[0])
+            return re.compile(WORD_L + head + re.escape(k[1:]) + "s?" + WORD_R)
+        self.mapped_re = [(term_rx(k), k, term_alternatives(v)[0])
                           for k, v in sorted(self.mapped.items(), key=lambda kv: -len(kv[0])) if k.islower()]
 
     def fix(self, text: str) -> Tuple[str, Counter]:
@@ -104,8 +113,13 @@ class Polisher:
             out = _outside_code(out, lambda s, rx=rx, a=a, b=b: sub(rx, b, f"{a} => {b}", s))
         if self.plural_re:
             out = _outside_code(out, lambda s: sub(self.plural_re, r"\1", "English plural", s))
+        def unkept(fn):
+            if not self.keep_split:
+                return fn
+            return lambda s: "".join(p if i % 2 else fn(p) for i, p in enumerate(self.keep_split.split(s)))
         for rx, k, vi in self.mapped_re:
-            out = _outside_code(out, lambda s, rx=rx, k=k, vi=vi: sub(rx, vi, f"{k} -> {vi}", s))
+            repl = (lambda m, vi=vi: vi[:1].upper() + vi[1:] if m.group(0)[:1].isupper() else vi)
+            out = _outside_code(out, unkept(lambda s, rx=rx, k=k, repl=repl, vi=vi: sub(rx, repl, f"{k} -> {vi}", s)))
         out = sub(self.order_re, r"\2 \1", "`name` noun -> noun `name`", out)
         return out, counts
 
@@ -166,15 +180,16 @@ class Scorer:
         logging.info("Embedded %d segment pairs in %.0fs", len(pairs), time.time() - t0)
 
         keep, mapped = load_glossary(work / "glossary.txt")
+        keep_re = build_term_regex(keep)
         results = []
         for (ch, b, rec), sv, vv in zip(pairs, src_vec, vi_vec):
             reasons = []
             if rec.get("failed"):
                 reasons.append("translation failed")
             # Mapped term in the source but its Vietnamese form missing in the translation.
-            for en, vi in mapped.items():
-                if re.search(r"\b" + re.escape(en) + r"s?\b", b.text, re.I) and vi.lower() not in rec["vi"].lower():
-                    reasons.append(f"'{en}' should be '{vi}'")
+            for en, alts in required_terms(b.text, keep_re, mapped):
+                if not any(a.lower() in rec["vi"].lower() for a in alts):
+                    reasons.append(f"'{en}' should be '{alts[0]}'")
             strip = lambda x: re.sub(r"`[^`]*`|https?://\S+", "", x)
             if sorted(re.findall(r"\d+", strip(b.text))) != sorted(re.findall(r"\d+", strip(rec["vi"]))):
                 reasons.append("numbers differ")
@@ -239,7 +254,7 @@ class Reviewer:
         self.stats = Counter()
 
     def _prompt(self, src: str) -> str:
-        mapped = [f"{k} -> {v}" for k, v in self.mapped.items() if re.search(r"\b" + re.escape(k), src, re.I)]
+        mapped = [f"{en} -> {alts[0]}" for en, alts in required_terms(src, self.term_re, self.mapped)]
         return REVIEW_PROMPT.format(glossary=("Always translate: " + "; ".join(mapped) + ".") if mapped else "")
 
     def review_block(self, block: Block, rec: dict, prev_src: str):
@@ -267,7 +282,7 @@ class Reviewer:
                 self.stats["fix rejected"] += 1
                 logging.warning("Review fix for %s rejected: too long", block.id)
                 continue
-            err = validate(src, fixed, list(saved))
+            err = validate(src, fixed, list(saved), required=required_terms(block.text, self.term_re, self.mapped))
             if err:
                 self.stats["fix rejected"] += 1
                 logging.warning("Review fix for %s rejected: %s", block.id, err)

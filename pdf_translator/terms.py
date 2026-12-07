@@ -92,5 +92,6 @@ def format_report(report: List[dict]) -> str:
     lines = ["| Thuật ngữ | Số đoạn | Glossary | Các cách dịch tìm thấy (số đoạn) |", "|---|---|---|---|"]
     for r in sorted(report, key=lambda r: -r["segments"]):
         cand = " · ".join(f"{g} ({c})" for g, c in r["renderings"]) or "-"
-        lines.append(f"| {r['term']} | {r['segments']} | {r['glossary']} | {cand} |")
+        glossary = r["glossary"].replace("|", " / ")  # "a|b" alternatives would break the table
+        lines.append(f"| {r['term']} | {r['segments']} | {glossary} | {cand} |")
     return "\n".join(lines)

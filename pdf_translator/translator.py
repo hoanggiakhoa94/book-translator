@@ -32,7 +32,8 @@ VI_CHARS_RE = re.compile(r"[ăâđêôơưàảãáạằẳẵắặầẩẫ�
 
 DEFAULT_GLOSSARY = """# Mỗi dòng một thuật ngữ. Sửa file này để đổi cách dịch cho cả cuốn sách.
 #   term            -> bắt buộc giữ nguyên tiếng Anh (bản dịch thiếu từ này sẽ bị dịch lại)
-#   term = bản dịch -> luôn dịch theo bản dịch này
+#   term = bản dịch -> luôn dịch theo bản dịch này (bản dịch thiếu từ này sẽ bị dịch lại);
+#                      nhiều cách chấp nhận được: term = cách 1|cách 2 (model được bảo dùng cách 1)
 #   sai => đúng     -> sửa trong bản dịch sau khi dịch (lệnh polish), vd "điểm tựa => pivot"
 # Không đưa từ tiếng Anh thông dụng/nhiều nghĩa (set, key, sort, graph...) vào danh sách giữ nguyên.
 
@@ -79,6 +80,22 @@ cache
 pivot
 bucket
 
+priority queue
+min-priority queue
+max-priority queue
+min-heap
+max-heap
+sift down
+sift up
+quicksort
+heapsort
+heap sort
+BFS
+DFS
+enqueue
+dequeue
+deque
+AVL tree
 # --- Luôn dịch thống nhất
 algorithm = thuật toán
 runtime = thời gian chạy
@@ -101,12 +118,61 @@ directed graph = đồ thị có hướng
 neighbor = láng giềng
 subtree = cây con
 amortized = khấu hao
+vertex = đỉnh
+vertices = đỉnh
+edge = cạnh
+weight = trọng số
+path = đường đi
+shortest path = đường đi ngắn nhất
+spanning tree = cây khung
+minimum spanning tree = cây khung nhỏ nhất
+adjacency list = danh sách kề
+adjacency matrix = ma trận kề
+tree = cây
+root = gốc
+leaf = lá
+leaves = lá
+child = con
+children = con
+parent = cha
+height = chiều cao
+depth = độ sâu|chiều sâu
+level = mức
+traversal = duyệt
+traverse = duyệt
+visit = thăm
+visited = thăm
+recursion = đệ quy
+recursive = đệ quy
+base case = trường hợp cơ sở
+partition = phân vùng
+swap = hoán đổi
+index = chỉ số
+indices = chỉ số
+lookup = tra cứu|tìm kiếm
+binary search = tìm kiếm nhị phân
+breadth-first search = tìm kiếm theo chiều rộng
+depth-first search = tìm kiếm theo chiều sâu
+insertion sort = sắp xếp chèn
+selection sort = sắp xếp chọn
+bubble sort = sắp xếp nổi bọt
+merge sort = sắp xếp trộn
+radix sort = sắp xếp theo cơ số
+sort = sắp xếp
+sorted = sắp xếp
+merge = trộn|hợp nhất
+implementation = triển khai|cài đặt
+interface = giao diện
+conform = tuân thủ|tuân theo
+challenge = thử thách
+solution = giải pháp|lời giải
 
 # --- Sửa sau khi dịch (lệnh polish)
 Ký hiệu Big O notation => Ký hiệu Big O
 ký hiệu Big O notation => ký hiệu Big O
 Big O notation => ký hiệu Big O
 điểm tựa => pivot
+chỉ mục => chỉ số
 hàng đợi sau đến trước => vào sau, ra trước
 hàng đợi ưu tiên queue => priority queue
 hàng đợi ưu tiên Queue => priority queue
@@ -216,6 +282,27 @@ def load_fix_rules(path: Path) -> List[Tuple[str, str]]:
     return rules
 
 
+def term_alternatives(value: str) -> List[str]:
+    """'tra cứu|tìm kiếm' -> ['tra cứu', 'tìm kiếm']; the first one is what the prompt asks for."""
+    return [a.strip() for a in value.split("|") if a.strip()]
+
+
+def required_terms(src: str, keep_re: Optional[re.Pattern], mapped: Dict[str, str]) -> List[Tuple[str, List[str]]]:
+    """Mapped terms that occur in src as plain prose: not in `code`, not inside a keep-English term
+    ("tree" in "binary search tree"), longest first ("shortest path" before "path")."""
+    text = re.sub(r"`[^`]*`|https?://\S+", " ", src)
+    if keep_re is not None:
+        text = keep_re.sub(" ", text)
+    found = []
+    for en in sorted(mapped, key=len, reverse=True):
+        # (?!\.\w): not a file name like Vertex.swift
+        rx = re.compile(r"(?<![\w.-])" + re.escape(en) + r"(?:e?s)?(?![\w-]|\.\w)", re.IGNORECASE)
+        if rx.search(text):
+            found.append((en, term_alternatives(mapped[en])))
+            text = rx.sub(" ", text)
+    return found
+
+
 def _terms_in(text: str, terms) -> List[str]:
     lower = text.lower()
     return [t for t in terms if re.search(r"(?<![\w-])" + re.escape(t.lower()) + r"(?:e?s)?(?![\w-])", lower)]
@@ -283,7 +370,8 @@ def _plain_words(text: str) -> List[str]:
 NUM_PREFIX_RE = re.compile(r"^\s*(\d+)[.)]")
 
 
-def validate(src: str, out: str, expected: List[int], strict_terms: bool = True) -> Optional[str]:
+def validate(src: str, out: str, expected: List[int], strict_terms: bool = True,
+             required: Optional[List[Tuple[str, List[str]]]] = None) -> Optional[str]:
     """Return an error message, or None when the translated segment looks OK."""
     if not out.strip():
         return "empty"
@@ -308,6 +396,11 @@ def validate(src: str, out: str, expected: List[int], strict_terms: bool = True)
     missing = set(_term_marks(src)) - set(_term_marks(out))
     if strict_terms and missing:
         return f"keyword translated: {sorted(missing)}"
+    # Glossary translations: "vertex" must come out as "đỉnh" (any listed alternative is fine).
+    low = out.lower()
+    for en, alts in (required or []) if strict_terms else []:
+        if not any(a.lower() in low for a in alts):
+            return f"glossary term '{en}' not translated as '{alts[0]}'"
     return None
 
 
@@ -393,10 +486,11 @@ class ChapterTranslator:
     # ---- prompt
 
     def _system_prompt(self, text: str) -> str:
-        mapped = {k: v for k, v in self.mapped_terms.items() if _terms_in(text, [k])}
+        mapped = required_terms(text, self.term_re, self.mapped_terms)
         parts = []
         if mapped:
-            parts.append("Always translate these terms this way: " + "; ".join(f"{k} -> {v}" for k, v in mapped.items()) + ".")
+            parts.append("Always translate these terms this way: "
+                         + "; ".join(f"{en} -> {alts[0]}" for en, alts in mapped) + ".")
         prompt = SYSTEM_PROMPT.replace("{glossary_rule}", " ".join(parts))
         if self.context:
             prompt += CONTEXT_RULE
@@ -431,7 +525,8 @@ class ChapterTranslator:
         result = {}
         for i, (block, text, saved) in enumerate(items, 1):
             out = got.get(i, "")
-            err = validate(text, out, list(saved), strict_terms=strict)
+            err = validate(text, out, list(saved), strict_terms=strict,
+                           required=required_terms(block.text, self.term_re, self.mapped_terms))
             if not err and len(sources_by_out[out.strip().lower()]) > 1:
                 err = "duplicated output (segments shifted)"
             if err:
