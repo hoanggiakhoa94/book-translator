@@ -42,6 +42,9 @@ Hai luồng không dùng chung code. Sửa `pdf_translator/` không ảnh hưở
   ```
 - Model 12B hay **lệch đoạn** (viết nội dung đoạn bên cạnh dưới marker `@@N@@`) khi chunk có nhiều đoạn ngắn. Các chốt chặn: placeholder `[[cN]]` đánh số duy nhất trong cả chunk, kiểm tra số thứ tự danh sách, độ dài tối thiểu, và hai đoạn khác nguồn mà ra cùng bản dịch. Không bỏ các chốt này, không tăng chunk quá 12 đoạn / 2000 ký tự.
 - Quy tắc `polish` không được đụng vào inline code, URL, tên file (`nodes.swift`) hay từ nối bằng `-`/`/` (`swift-algorithm-club`): đã từng làm hỏng URL.
+- Đổi prompt, glossary hay model: đo bằng `pdf_cli.py bench` trước và sau (bộ chuẩn 80 đoạn, `books/dsa_swift/quality/bench_refs.json`). chrF dao động ~0,3 giữa hai lần chạy; bản tham chiếu được sửa từ đầu ra của gemma3:12b nên chrF thiên vị model này: so model khác thì chấm mù thêm.
+- Không lấy ví dụ trong prompt/glossary từ các trang của bộ chuẩn (p40, 58, 67, 87, 89, 91, 127, 276, 337, 390), nếu không điểm bench bị thổi phồng.
+- Quy tắc `sai => đúng` chỉ khớp nguyên từ; kiểm tra ngữ cảnh trước khi thêm ("nút điều khiển" là nút bấm, "Mấu chốt" không phải pivot).
 - Không thêm keyword chung chung (set, graph, element) vào danh sách giữ nguyên: model sẽ dịch thiếu nhất quán. Từ nên dịch cố định thì đưa vào phần ánh xạ `term = bản dịch`.
 
 ## Việc cần làm
@@ -60,7 +63,9 @@ Hai luồng không dùng chung code. Sửa `pdf_translator/` không ảnh hưở
 - [ ] Xem bản HTML/EPUB trên trình duyệt hoặc trình đọc EPUB thật: bảng, ảnh, code dài, danh sách lồng nhau.
 
 ### Chất lượng dịch
-- [ ] Truyền ngữ cảnh đoạn trước (`previous_context`) vào prompt để giữ mạch văn giữa các chunk.
+- [x] Ngữ cảnh 2 đoạn trước (`--context`, mặc định 2); hướng dẫn văn phong (`--style`) không hiệu quả với 12B.
+- [x] So sánh model trên bộ chuẩn: giữ gemma3:12b.
+- [x] Báo cáo thuật ngữ (`terms`) và thống nhất thuật ngữ cho cuốn DSA Swift.
 - [ ] Bước "rà soát" tuỳ chọn: lần gọi thứ hai sửa câu vụng (ví dụ "value membership" bị dịch thành "quyền sở hữu giá trị").
 - [ ] Cho phép chọn model khác (`qwen2.5:14b`, `gemma3:27b` nếu đủ VRAM) và so sánh chất lượng trên cùng trang mẫu.
 - [ ] Glossary riêng cho từng sách, có thể mở rộng sau khi đọc thử (ghi lại thuật ngữ đã duyệt).

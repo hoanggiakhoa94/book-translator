@@ -86,7 +86,8 @@ def do_translate(args, chapters: List[Chapter]) -> None:
 
     client = OllamaClient(model=args.model, host=args.host, temperature=args.temperature, num_ctx=args.num_ctx)
     client.check()
-    tr = ChapterTranslator(client, Path(args.output), max_chars=args.chunk_chars)
+    tr = ChapterTranslator(client, Path(args.output), max_chars=args.chunk_chars, style=args.style,
+                           context=args.context)
     t0 = time.time()
     for ch in chapters:
         if args.retry_failed:
@@ -140,6 +141,33 @@ def do_review(args, chapters: List[Chapter]) -> None:
         do_polish(args, chapters)
 
 
+def do_terms(args) -> None:
+    from pdf_translator.terms import format_report, term_report
+
+    work = Path(args.output)
+    table = format_report(term_report(work, args.term))
+    (work / "quality").mkdir(exist_ok=True)
+    (work / "quality" / "terms_report.md").write_text(table + "\n", encoding="utf-8")
+    print(table)
+
+
+def do_bench(args) -> None:
+    from pdf_translator.bench import run_bench
+    from pdf_translator.ollama_client import OllamaClient
+    from pdf_translator.translator import ChapterTranslator
+
+    work = Path(args.output)
+    client = OllamaClient(model=args.model, host=args.host, temperature=args.temperature, num_ctx=args.num_ctx)
+    client.check()
+    name = args.name or args.model.replace(":", "-")
+    run_bench(work, name, lambda run_dir: ChapterTranslator(client, run_dir, max_chars=args.chunk_chars,
+                                                           style=args.style, context=args.context))
+    print(f"{'run':28} {'chrF':>6} {'smells':>6} {'failed':>6} {'time':>6}")
+    for f in sorted((work / "bench").glob("*/score.json")):
+        r = json.loads(f.read_text(encoding="utf-8"))
+        print(f"{r['name']:28} {r['chrF']:6.2f} {r['smells']:6d} {r['failed']:6d} {r['seconds']:5d}s")
+
+
 def do_build(args, chapters: List[Chapter]) -> None:
     import json
     from pdf_translator.renderer import build_outputs
@@ -180,6 +208,9 @@ def main() -> None:
         p.add_argument("--num-ctx", type=int, default=8192)
         p.add_argument("--chunk-chars", type=int, default=2000, help="Số ký tự nguồn tối đa mỗi lần gửi model")
         p.add_argument("--retry-failed", action="store_true", help="Dịch lại các đoạn bị lỗi")
+        p.add_argument("--style", action="store_true", help="Thêm hướng dẫn văn phong + ví dụ vào prompt")
+        p.add_argument("--context", type=int, default=2,
+                       help="Gửi kèm N đoạn đã dịch ngay trước làm ngữ cảnh (0 = tắt; đo trên bộ chuẩn: 2 tốt nhất)")
 
     def build_opts(p):
         p.add_argument("--code-lang", default="swift", help="Ngôn ngữ cho khối code trong Markdown")
@@ -221,6 +252,17 @@ def main() -> None:
     p.add_argument("--host", default="http://localhost:11434")
     p.add_argument("--num-ctx", type=int, default=4096)
     p.set_defaults(func=lambda a: do_review(a, load(a)))
+
+    p = sub.add_parser("terms", help="Báo cáo mỗi thuật ngữ được dịch thành những cách nào (quality/terms_report.md)")
+    common(p, need_pdf=False)
+    p.add_argument("--term", action="append", help="Chỉ xem các thuật ngữ này (lặp lại được)")
+    p.set_defaults(func=do_terms)
+
+    p = sub.add_parser("bench", help="Đo chất lượng một cấu hình dịch trên bộ chuẩn (quality/bench_refs.json)")
+    p.add_argument("-o", "--output", required=True)
+    p.add_argument("--name", help="Tên lần chạy (mặc định: tên model)")
+    model_opts(p)
+    p.set_defaults(func=do_bench)
 
     p = sub.add_parser("build", help="Xuất Markdown/HTML/EPUB")
     common(p, need_pdf=False)

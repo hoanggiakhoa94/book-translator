@@ -36,9 +36,18 @@ NOUNS_BEFORE_NAME = ["phương thức", "hàm", "thuộc tính", "biến", "ki�
                      "protocol", "array", "struct", "class", "enum", "extension", "closure", "dictionary"]
 
 
+# English glosses kept on purpose: "(dense graph)", "**amortized cost**". Left alone when they hold no
+# Vietnamese letter.
+ENGLISH_SPAN_RE = re.compile(r"(\([^()]*\)|\*\*[^*]+\*\*|\*[^*]+\*)")
+VI_LETTER_RE = re.compile(r"[ăâđêôơưàáảãạằắẳẵặầấẩẫậèéẻẽẹềếểễệìíỉĩịòóỏõọồốổỗộờớởỡợùúủũụừứửữựỳýỷỹỵ]", re.I)
+
+
 def _outside_code(text: str, fn) -> str:
-    """Apply fn to the parts of text that are not `inline code`."""
-    return "".join(p if i % 2 else fn(p) for i, p in enumerate(CODE_SPLIT_RE.split(text)))
+    """Apply fn to the parts of text that are not `inline code`, URLs or English-only glosses."""
+    def plain(part: str) -> str:
+        spans = ENGLISH_SPAN_RE.split(part)
+        return "".join(s if i % 2 and not VI_LETTER_RE.search(s) else fn(s) for i, s in enumerate(spans))
+    return "".join(p if i % 2 else plain(p) for i, p in enumerate(CODE_SPLIT_RE.split(text)))
 
 
 def _load_pairs(work: Path, chapters: List[Chapter]):
@@ -68,10 +77,13 @@ class Polisher:
         glossary = work / "glossary.txt"
         self.keep, self.mapped = load_glossary(glossary)
         self.fix_rules = load_fix_rules(glossary)
+        # Whole words only: "nút con" must not match inside a longer word.
+        self.fix_res = [(re.compile((WORD_L if a[:1].isalnum() else "") + re.escape(a)
+                                    + (r"(?!\w)" if a[-1:].isalnum() else "")), a, b) for a, b in self.fix_rules]
         nouns = "|".join(re.escape(n) for n in NOUNS_BEFORE_NAME)
         self.order_re = re.compile(r"(`[^`]+`) (" + nouns + r")\b(?! `)")
         # Lower-case English plurals of keep-terms ("các nodes" -> "các node"); Vietnamese has no plural.
-        plural = [t for t in self.keep if t.islower() and " " not in t and not t.endswith("s")]
+        plural = [t for t in self.keep if t.islower() and not t.endswith("s")]  # "linked lists" too
         self.plural_re = (re.compile(WORD_L + "(" + "|".join(map(re.escape, plural)) + ")s" + WORD_R)
                           if plural else None)
         # Mapped terms the model left in English ("element" -> "phần tử"). Lower-case only:
@@ -88,8 +100,8 @@ class Polisher:
             return new
 
         out = text
-        for a, b in self.fix_rules:
-            out = _outside_code(out, lambda s, a=a, b=b: sub(re.compile(re.escape(a)), b, f"{a} => {b}", s))
+        for rx, a, b in self.fix_res:
+            out = _outside_code(out, lambda s, rx=rx, a=a, b=b: sub(rx, b, f"{a} => {b}", s))
         if self.plural_re:
             out = _outside_code(out, lambda s: sub(self.plural_re, r"\1", "English plural", s))
         for rx, k, vi in self.mapped_re:

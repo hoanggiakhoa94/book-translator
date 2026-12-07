@@ -143,3 +143,16 @@ python pdf_cli.py review -o books/book --model gemma3:27b
 python pdf_cli.py build -o books/book
 ```
 Đoạn đã review được đánh dấu `reviewed` và không bị review lại; bản trước khi sửa lưu ở `vi_before_review`.
+
+### Thống nhất thuật ngữ và đo chất lượng
+```bash
+# Mỗi thuật ngữ tiếng Anh đã được dịch thành những cách nào (-> quality/terms_report.md).
+# Chọn một cách cho mỗi từ rồi ghi vào glossary.txt ("sai => đúng"), chạy lại polish.
+python pdf_cli.py terms -o books/book
+
+# Đo một cấu hình dịch trên bộ chuẩn có bản tham chiếu đã duyệt (quality/bench_refs.json)
+python pdf_cli.py bench -o books/book --model gemma3:12b --name thu-nghiem --context 2
+```
+- `--context 2` (mặc định): gửi kèm 2 đoạn đã dịch ngay trước làm ngữ cảnh. Trên bộ chuẩn: chrF +1,1 và nhanh hơn ~25%.
+- `--style`: thêm hướng dẫn văn phong vào prompt. Với gemma3:12b gần như không có tác dụng nên mặc định tắt.
+- So sánh model trên bộ chuẩn (chấm mù 20 đoạn): gemma3:12b 79,5 · gemma3:27b 73,5 · qwen3:14b 73/100; 27b chậm gấp 20 lần.

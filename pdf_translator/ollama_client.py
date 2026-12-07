@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import logging
+import re
 import time
 
 import httpx
@@ -33,6 +34,8 @@ class OllamaClient:
             "options": {"temperature": self.temperature, "num_ctx": self.num_ctx},
             "messages": [{"role": "system", "content": system}, {"role": "user", "content": user}],
         }
+        if self.model.startswith(("qwen3", "deepseek-r1")):
+            payload["think"] = False  # reasoning models: no hidden chain of thought for translation
         last_exc = None
         for attempt in range(1, retries + 1):
             try:
@@ -42,7 +45,7 @@ class OllamaClient:
                 if data.get("eval_duration"):
                     logging.debug("%d tokens, %.1f tok/s", data.get("eval_count", 0),
                                   data["eval_count"] / data["eval_duration"] * 1e9)
-                return data["message"]["content"]
+                return re.sub(r"<think>.*?</think>\s*", "", data["message"]["content"], flags=re.S)
             except (httpx.HTTPError, KeyError, ValueError) as exc:
                 last_exc = exc
                 logging.warning("Ollama request failed (attempt %d/%d): %s", attempt, retries, exc)

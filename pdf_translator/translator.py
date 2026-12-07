@@ -76,6 +76,8 @@ repository
 commit
 deploy
 cache
+pivot
+bucket
 
 # --- Luôn dịch thống nhất
 algorithm = thuật toán
@@ -93,12 +95,44 @@ quadratic time = thời gian bậc hai
 logarithmic time = thời gian logarit
 quasilinear = tựa tuyến tính
 binary tree = cây nhị phân
+graph = đồ thị
+undirected graph = đồ thị vô hướng
+directed graph = đồ thị có hướng
+neighbor = láng giềng
+subtree = cây con
+amortized = khấu hao
 
 # --- Sửa sau khi dịch (lệnh polish)
 Ký hiệu Big O notation => Ký hiệu Big O
 ký hiệu Big O notation => ký hiệu Big O
 Big O notation => ký hiệu Big O
 điểm tựa => pivot
+hàng đợi sau đến trước => vào sau, ra trước
+hàng đợi ưu tiên queue => priority queue
+hàng đợi ưu tiên Queue => priority queue
+hàng đợi ưu tiên => priority queue
+Hàng đợi ưu tiên => Priority queue
+hàng đợi => queue
+Hàng đợi => Queue
+giá trị chốt => pivot
+phần tử chốt => pivot
+hàng xóm => láng giềng
+nút con => node con
+nút cha => node cha
+nút gốc => node gốc
+nút lá => node lá
+nút mới => node mới
+nút đầu => node đầu
+nút cuối => node cuối
+nút hiện tại => node hiện tại
+nút tiếp theo => node tiếp theo
+các nút => các node
+một nút => một node
+Nút => Node
+chi phí trung bình => chi phí khấu hao
+xô => bucket
+Hãy thử nó => Chạy thử
+được biết đến như => được gọi là
 """
 
 SYSTEM_PROMPT = """You are a professional technical translator. Translate programming books from English to natural, fluent Vietnamese for Vietnamese software developers.
@@ -111,6 +145,30 @@ STRICT RULES:
 5. Translate the meaning naturally, do not translate word by word. Use "bạn" for "you".
 6. Headings: use Vietnamese sentence case (only the first word and proper nouns capitalized).
 7. Output ONLY the translated segments. No notes, no explanations, no original text."""
+
+
+# Optional style guide (ChapterTranslator(style=True)). Examples come from reviewed mistakes in this
+# project; none is taken from the benchmark pages, so bench scores are not inflated.
+STYLE_GUIDE = """
+
+STYLE (the Vietnamese must read as if a Vietnamese engineer wrote it):
+- Vietnamese noun before the name: "phương thức [[c1]]", "node [[c2]]", "array [[c3]]", never "[[c1]] phương thức".
+- Vietnamese has no plural -s: "các node", "hai array", "các protocol", never "các nodes".
+- Natural order for adverbs: "Trước tiên, bạn kiểm tra...", not "Bạn trước tiên kiểm tra...".
+- Keep **bold** / *italic* on the SAME word as the source: "The **heap** is..." -> "**Heap** là...".
+- Translate meaning, not words. Examples of good choices:
+  "zero-based integer index" -> "chỉ số nguyên bắt đầu từ 0"
+  "LIFO (last-in first-out)" -> "LIFO (vào sau, ra trước)"
+  "At first glance" -> "Thoạt nhìn"
+  "Under the hood" -> "Bên dưới"
+  "It is the symmetrical opposite of X" -> "Nó là phép đối xứng ngược lại của X"
+  "Big O notation" -> "ký hiệu Big O"
+- graph = "đồ thị", undirected graph = "đồ thị vô hướng", directed graph = "đồ thị có hướng".
+- Short instructions read naturally: "Add the following:" -> "Thêm đoạn mã sau:"."""
+
+CONTEXT_RULE = """
+8. A CONTEXT block may come before the segments: the paragraphs just before them, already translated. \
+Use it only to keep terms and tone consistent. Never translate or repeat it; output only the @@N@@ segments."""
 
 
 # --------------------------------------------------------------------------- glossary
@@ -275,8 +333,13 @@ def sentence_case_heading(out: str, src: str) -> str:
 # --------------------------------------------------------------------------- translator
 
 class ChapterTranslator:
-    def __init__(self, client: OllamaClient, work_dir: Path, max_chars: int = 2000, max_segments: int = 12):
+    def __init__(self, client: OllamaClient, work_dir: Path, max_chars: int = 2000, max_segments: int = 12,
+                 style: bool = False, context: int = 0):
+        """style: add STYLE_GUIDE to the prompt. context: send this many previous translated
+        paragraphs (source + translation) before each chunk, read-only."""
         self.max_segments = max_segments
+        self.style = style
+        self.context = context
         self.client = client
         self.work_dir = Path(work_dir)
         self.max_chars = max_chars
@@ -323,11 +386,19 @@ class ChapterTranslator:
         parts = []
         if mapped:
             parts.append("Always translate these terms this way: " + "; ".join(f"{k} -> {v}" for k, v in mapped.items()) + ".")
-        return SYSTEM_PROMPT.replace("{glossary_rule}", " ".join(parts))
+        prompt = SYSTEM_PROMPT.replace("{glossary_rule}", " ".join(parts))
+        if self.context:
+            prompt += CONTEXT_RULE
+        if self.style:
+            prompt += STYLE_GUIDE
+        return prompt
 
-    def _translate_segments(self, items: List[Tuple[Block, str, Dict[int, str]]], strict: bool = True) -> Dict[str, str]:
+    def _translate_segments(self, items: List[Tuple[Block, str, Dict[int, str]]], strict: bool = True,
+                            context: str = "") -> Dict[str, str]:
         """items: (block, protected_text, saved). Returns {block_id: translated} for valid segments."""
         user = "\n".join(f"@@{i}@@\n{text}" for i, (_, text, _) in enumerate(items, 1))
+        if context:
+            user = f"CONTEXT (already translated, do not output):\n{context}\n\nSEGMENTS:\n{user}"
         system = self._system_prompt(" ".join(b.text for b, _, _ in items))
         t0 = time.time()
         raw = self.client.chat(system, user)
@@ -380,7 +451,9 @@ class ChapterTranslator:
             return data
         logging.info("Chapter %d '%s': %d segments to translate", chapter.index, chapter.title, len(todo))
 
+        order = {b.id: i for i, b in enumerate(chapter.blocks)}
         for ci, chunk in enumerate(self._chunks(todo), 1):
+            ctx = self._context_for(chapter, order[chunk[0].id], data)
             pending, offset = [], 0
             for b in chunk:
                 text, saved = protect(b.text, self.term_re, offset)
@@ -389,7 +462,7 @@ class ChapterTranslator:
             for _ in range(max_attempts):
                 if not pending:
                     break
-                done = self._translate_segments(pending)
+                done = self._translate_segments(pending, context=ctx)
                 for bid, vi in done.items():
                     data[bid] = {"vi": vi, "src": next(p[0].text for p in pending if p[0].id == bid)}
                 pending = [p for p in pending if p[0].id not in done]
@@ -398,7 +471,7 @@ class ChapterTranslator:
                 done = {}
                 for attempt in range(max_attempts + 1):
                     # Last attempt relaxes the keyword check so a stubborn term can't block a paragraph.
-                    done = self._translate_segments([item], strict=attempt < max_attempts)
+                    done = self._translate_segments([item], strict=attempt < max_attempts, context=ctx)
                     if done:
                         break
                 if done:
@@ -411,6 +484,19 @@ class ChapterTranslator:
             self._save(chapter, data)
             logging.info("  chunk %d: %d segments saved", ci, len(chunk))
         return data
+
+    def _context_for(self, chapter: Chapter, first: int, data: Dict[str, dict]) -> str:
+        """The last `self.context` translated text blocks before position `first`, as EN/VI pairs."""
+        if not self.context:
+            return ""
+        prev = []
+        for b in reversed(chapter.blocks[:first]):
+            rec = data.get(b.id)
+            if b.type in TRANSLATABLE and rec and not rec.get("failed"):
+                prev.append(f"EN: {b.text}\nVI: {rec['vi']}")
+                if len(prev) >= self.context:
+                    break
+        return "\n".join(reversed(prev))
 
     def retry_failed(self, chapter: Chapter) -> Dict[str, dict]:
         data = self.load_translations(chapter)
