@@ -102,3 +102,57 @@ Nếu thấy key thật, xoá ngay khỏi code rồi mới commit.
 - Thiếu thư viện: chạy lại `pip install -r requirements.txt` trong `.venv`.
 - Lỗi API key: kiểm tra `GEMINI_API_KEY` hoặc nhập lại trong Settings.
 - Cảnh báo font trên macOS: thường không chặn app chạy.
+
+## 11) Dịch sách PDF kỹ thuật (Anh -> Việt) bằng model local (Ollama)
+Không cần API key. Yêu cầu: đã cài [Ollama](https://ollama.com) và model, vd `ollama pull gemma3:12b`.
+
+```bash
+# Chia PDF thành file nhỏ theo chương (hoặc --pages-per-file 20)
+python pdf_cli.py split "book.pdf" -o books/split
+
+# Dịch thử 10 trang
+python pdf_cli.py run "book.pdf" -o books/test --pages 23-32
+
+# Dịch cả cuốn (dừng bằng Ctrl+C, chạy lại lệnh sẽ dịch tiếp phần còn thiếu)
+python pdf_cli.py run "book.pdf" -o books/book
+
+# Dịch lại các đoạn bị lỗi / chỉ xuất lại file
+python pdf_cli.py translate -o books/book --retry-failed
+python pdf_cli.py build -o books/book --bilingual
+```
+
+Cách hoạt động (`pdf_translator/`):
+- Tách PDF theo chương (bookmark), nhận diện tiêu đề, đoạn văn, danh sách, khối code (font monospace), ảnh.
+- **Khối code và ảnh không gửi cho model**, giữ nguyên 100%.
+- Inline code `...` và URL được thay bằng `[[c1]]`; keyword trong `glossary.txt` được đánh dấu `[[array]]` để model chép nguyên; bản dịch thiếu/sai dấu sẽ bị dịch lại.
+- Gửi theo nhóm tối đa 12 đoạn / 2000 ký tự, lưu tiến độ sau mỗi nhóm (`translated/ch_XXX.json`).
+- Chặn lỗi lệch đoạn: placeholder đánh số duy nhất trong nhóm, kiểm tra số thứ tự danh sách, độ dài, bản dịch trùng nhau.
+- Đầu ra: `book_vi.md`, `book_vi.html`, `book_vi.epub`.
+- Sửa `glossary.txt` trong thư mục đầu ra để đổi thuật ngữ giữ nguyên / cách dịch; dòng `sai => đúng` là quy tắc sửa sau khi dịch.
+
+### Kiểm tra chất lượng sau khi dịch
+Cần thêm `ollama pull bge-m3` (chấm điểm) và một model mạnh hơn để review, vd `ollama pull gemma3:27b`.
+
+```bash
+# 1. Thống nhất thuật ngữ theo glossary.txt (lệnh run đã tự chạy bước này)
+python pdf_cli.py polish -o books/book
+# 2. Chấm điểm nghĩa câu gốc ↔ bản dịch bằng embedding, đánh dấu 5% đoạn thấp nhất
+python pdf_cli.py score -o books/book --percent 5
+# 3. Model mạnh hơn kiểm tra và sửa các đoạn đã đánh dấu (xem quality/review_changes.json)
+python pdf_cli.py review -o books/book --model gemma3:27b
+python pdf_cli.py build -o books/book
+```
+Đoạn đã review được đánh dấu `reviewed` và không bị review lại; bản trước khi sửa lưu ở `vi_before_review`.
+
+### Thống nhất thuật ngữ và đo chất lượng
+```bash
+# Mỗi thuật ngữ tiếng Anh đã được dịch thành những cách nào (-> quality/terms_report.md).
+# Chọn một cách cho mỗi từ rồi ghi vào glossary.txt ("sai => đúng"), chạy lại polish.
+python pdf_cli.py terms -o books/book
+
+# Đo một cấu hình dịch trên bộ chuẩn có bản tham chiếu đã duyệt (quality/bench_refs.json)
+python pdf_cli.py bench -o books/book --model gemma3:12b --name thu-nghiem --context 2
+```
+- `--context 2` (mặc định): gửi kèm 2 đoạn đã dịch ngay trước làm ngữ cảnh. Trên bộ chuẩn: chrF +1,1 và nhanh hơn ~25%.
+- `--style`: thêm hướng dẫn văn phong vào prompt. Với gemma3:12b gần như không có tác dụng nên mặc định tắt.
+- So sánh model trên bộ chuẩn (chấm mù 20 đoạn): gemma3:12b 79,5 · gemma3:27b 73,5 · qwen3:14b 73/100; 27b chậm gấp 20 lần.
